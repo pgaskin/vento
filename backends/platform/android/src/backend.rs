@@ -224,6 +224,8 @@ pub const METHODS: &[NativeMethod] = &[
             options: [JString],
             screen_width: jint,
             screen_height: jint,
+            full_width: jint,
+            full_height: jint,
             last_width: jint,
             last_height: jint,
             client_name: JString,
@@ -320,6 +322,8 @@ fn create<'local>(
     options: JObjectArray<'local, JString<'local>>,
     screen_width: jint,
     screen_height: jint,
+    full_width: jint,
+    full_height: jint,
     last_width: jint,
     last_height: jint,
     client_name: JString<'local>,
@@ -374,6 +378,7 @@ fn create<'local>(
         mailbox: Arc::clone(&mailbox),
         dirs: &dirs,
         screen: pair(screen_width, screen_height),
+        screen_full: pair(full_width, full_height),
         last_size: pair(last_width, last_height),
         // RealVNC's identities are its Java backend's, the one backend on the
         // phone that is not behind this layer.

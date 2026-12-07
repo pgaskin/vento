@@ -370,6 +370,7 @@ pub(crate) const COMPRESSION_LEVELS: &[Choice] = &[
 pub(crate) const DESKTOP_SIZES: &[Choice] = &[
     choice("remote", "Do not change"),
     choice("device", "Match local device"),
+    choice("device-full", "Match local device w/o insets"),
     choice("1920x1200", "1920 × 1200"),
     choice("1920x1080", "1920 × 1080"),
     choice("1600x1000", "1600 × 1000"),

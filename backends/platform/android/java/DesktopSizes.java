@@ -104,4 +104,18 @@ public final class DesktopSizes {
         return new int[]{bounds.width() - bars.left - bars.right,
                 bounds.height() - bars.top - bars.bottom};
     }
+
+    /**
+     * The same window as {@link #device} with nothing subtracted: the whole
+     * display in its current orientation, bars and cutout included, for a
+     * desktop that fills the screen edge to edge with the bars hidden.
+     */
+    public static int[] deviceFull(Context ctx) {
+        final WindowManager wm = ctx.getSystemService(WindowManager.class);
+        if (wm == null) {
+            return null;
+        }
+        final Rect bounds = wm.getCurrentWindowMetrics().getBounds();
+        return new int[]{bounds.width(), bounds.height()};
+    }
 }

@@ -474,6 +474,7 @@ mod host {
                     mailbox: Arc::clone(&mailbox),
                     dirs: &self.dirs,
                     screen: None,
+                    screen_full: None,
                     // The desktop keeps no note of a desktop's last size, so
                     // `DesktopSize=remote` is the fallback here.
                     last_size: None,
