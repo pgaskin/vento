@@ -180,6 +180,14 @@ const FRAME_TIMEOUT_US: i64 = 30_000;
 /// long as it takes.
 const PICTURE_TIMEOUT_US: i64 = 500_000;
 
+/// The same for the first picture after the decoder starts, which is longer
+/// again: Qualcomm's `c2.qti.avc.decoder` took 525 ms over its first one of a
+/// 2248x2328 desktop (issue 38), and the first frame of an RDP surface is the
+/// key frame that paints all of it, where every later one paints only what
+/// changed, so a first picture that misses is a black screen until the far
+/// end has redrawn every part of it. Waited once per start, picture or not.
+const FIRST_PICTURE_TIMEOUT_US: i64 = 2_000_000;
+
 /// One MediaCodec codec, as the NDK hands it out: what the video's
 /// [`Decoder`] and the sound's (`mediacodec_audio`) are each made around,
 /// so that both make, configure, start, stop and delete one the same way.
@@ -348,8 +356,10 @@ pub struct Decoder {
     /// The last frame's planes and the vectorised conversion's verdict, which
     /// together decide how little of this one is converted.
     output: Output,
-    /// Frames fed for their planes whose pictures have not come out yet.
-    owed: u32,
+    /// The timestamp of the last frame fed whole, which is the one a decode
+    /// of planes waits for: a picture with an earlier one is a frame before's
+    /// that came too late for it, and is released unread.
+    fed_pts: u64,
 }
 
 impl Decoder {
@@ -396,7 +406,7 @@ impl Decoder {
             bt709: false,
             full_range: false,
             output: Output::new(),
-            owed: 0,
+            fed_pts: 0,
         })
     }
 
@@ -430,6 +440,7 @@ impl Decoder {
                     std::ptr::copy_nonoverlapping(data.as_ptr(), buffer, data.len());
                     AMediaCodec_queueInputBuffer(self.codec.raw(), index as usize, 0, data.len(), self.pts, 0);
                 }
+                self.fed_pts = self.pts;
                 self.pts += 1000;
                 return true;
             }
@@ -491,6 +502,7 @@ impl Decoder {
             }
             rest = &rest[take..];
             if last {
+                self.fed_pts = self.pts;
                 self.pts += 1000;
                 return true;
             }
@@ -506,7 +518,6 @@ impl Decoder {
                 // pictures the stream refers back to.
                 log::warn!("no input buffer for the rest of a {}-byte frame, dropped", data.len());
                 unsafe { AMediaCodec_flush(self.codec.raw()) };
-                self.owed = 0;
                 self.key_frame_wanted = true;
                 return false;
             }
@@ -520,7 +531,6 @@ impl Decoder {
     fn restart(&mut self, max_input: usize) -> bool {
         self.codec.stop();
         self.max_input = max_input;
-        self.owed = 0;
         self.fresh = true;
         self.have_layout = false;
         let (width, height) = (self.frame_width.max(1) as usize, self.frame_height.max(1) as usize);
@@ -582,23 +592,41 @@ impl Decoder {
         true
     }
 
-    /// The next decoded buffer in the order they were fed, for
+    /// The picture of the frame just fed, for
     /// [`decode_planes`](runtime::media::video::Decoder::decode_planes): one
-    /// picture per frame, none passed over. A wait that runs out leaves its
-    /// picture owed, and an owed picture is the frame before's, so it is
-    /// released unread when it comes rather than handed over as this frame's.
-    fn planes_next(&mut self, planes: &mut dyn FnMut(&Frame<'_>)) -> bool {
+    /// picture per frame, none passed over for a newer one.
+    ///
+    /// Paired by timestamp rather than by count. A picture whose wait ran
+    /// out comes out later with an earlier timestamp than the frame then
+    /// waited for, and is released unread, since it is not the picture of
+    /// the frame its caller is drawing. A count of pictures owed did the same
+    /// only while every frame made a picture: one that made none (a decoder
+    /// holding pictures back until the next frame, as in issue 38, or one
+    /// skipping a frame it could not decode) left one owed for good, and
+    /// every later frame's own picture was then released as the late one.
+    fn planes_next(&mut self, planes: &mut dyn FnMut(&Frame<'_>), timeout: i64) -> bool {
+        let wanted = self.fed_pts as i64;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_micros(timeout as u64);
+        let mut stale = 0;
         loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now()).as_micros() as i64;
             let mut info = BufferInfo::default();
-            let index = self.next_buffer(&mut info, PICTURE_TIMEOUT_US);
+            let index = self.next_buffer(&mut info, left);
             if index < 0 {
-                log::warn!("no picture after {} ms", PICTURE_TIMEOUT_US / 1000);
+                log::warn!(
+                    "no picture after {} ms{}",
+                    timeout / 1000,
+                    if stale > 0 { format!(" ({stale} late ones released)") } else { String::new() }
+                );
                 return false;
             }
-            self.owed = self.owed.saturating_sub(1);
-            if self.owed > 0 {
+            if info.presentation_time_us < wanted {
+                stale += 1;
                 unsafe { AMediaCodec_releaseOutputBuffer(self.codec.raw(), index as usize, false) };
                 continue;
+            }
+            if stale > 0 {
+                log::debug!("released {stale} late pictures unread");
             }
             return self.take_buffer(index as usize, &info, &mut |frame, _| planes(frame));
         }
@@ -757,16 +785,35 @@ impl runtime::media::video::Decoder for Decoder {
         true
     }
 
+    /// An H.264 frame's SPS is first rewritten to say that the stream does
+    /// not reorder (see [`bitstream::h264_without_reordering`]), which a
+    /// caller that pairs each picture with its frame relies on already, and
+    /// without which a decoder may give each picture back only when the
+    /// next frame comes in: too late for the frame that made it, every time.
     fn decode_planes(&mut self, data: &[u8], planes: &mut dyn FnMut(&Frame<'_>)) -> bool {
-        if self.failed || data.is_empty() || !self.feed(data) {
+        if self.failed || data.is_empty() {
             return false;
         }
-        self.owed += 1;
-        if !self.planes_next(planes) {
+        let rewritten = match self.kind {
+            Codec::H264 => bitstream::h264_without_reordering(data),
+            _ => None,
+        };
+        if !self.feed(rewritten.as_deref().unwrap_or(data)) {
+            return false;
+        }
+        let timeout = if self.fresh {
+            FIRST_PICTURE_TIMEOUT_US
+        } else {
+            PICTURE_TIMEOUT_US
+        };
+        // The longer wait is the first frame's alone, whether its picture
+        // came or not, so that a decoder that never makes one does not hold
+        // the protocol thread for it on every frame.
+        self.fresh = false;
+        if !self.planes_next(planes, timeout) {
             return false;
         }
         self.saw_frame = true;
-        self.fresh = false;
         true
     }
 
@@ -792,13 +839,45 @@ fn start(handle: &mut Handle, codec: Codec, width: usize, height: usize, max_inp
     let Ok(mime) = CString::new(mime(codec)) else {
         return false;
     };
-    handle.start(&mime, |format| unsafe {
+    let keys = |format: *mut AMediaFormat, vendor: &[&CStr]| unsafe {
         AMediaFormat_setInt32(format, c"width".as_ptr(), width as i32);
         AMediaFormat_setInt32(format, c"height".as_ptr(), height as i32);
         AMediaFormat_setInt32(format, c"color-format".as_ptr(), COLOR_FORMAT_YUV420_FLEXIBLE);
         AMediaFormat_setInt32(format, c"low-latency".as_ptr(), 1);
         AMediaFormat_setInt32(format, c"max-input-size".as_ptr(), max_input.min(i32::MAX as usize) as i32);
-    })
+        for key in vendor {
+            AMediaFormat_setInt32(format, key.as_ptr(), 1);
+        }
+    };
+    let name = handle.name().unwrap_or_default();
+    let vendor = low_latency_vendor_keys(&name);
+    if !vendor.is_empty() {
+        log::info!("asking {name} for low-latency output with its vendor's keys too");
+        if handle.start(&mime, |format| keys(format, vendor)) {
+            return true;
+        }
+        log::warn!("the decoder would not start with its vendor's low-latency keys, trying without");
+        // A codec whose configure failed may be left in its error state, so
+        // the retry is a new one.
+        match Handle::create(&mime) {
+            Some(fresh) => *handle = fresh,
+            None => return false,
+        }
+    }
+    handle.start(&mime, |format| keys(format, &[]))
+}
+
+/// The keys a vendor's decoders take, besides the platform's `low-latency`,
+/// to give each picture back as soon as it is decoded and in the order the
+/// frames came, as Moonlight sets them: Qualcomm's decoders are the ones that
+/// otherwise hold pictures back (issue 38).
+fn low_latency_vendor_keys(name: &str) -> &'static [&'static CStr] {
+    let name = name.to_ascii_lowercase();
+    if name.starts_with("c2.qti.") || name.starts_with("omx.qcom.") {
+        &[c"vendor.qti-ext-dec-picture-order.enable", c"vendor.qti-ext-dec-low-latency.enable"]
+    } else {
+        &[]
+    }
 }
 
 /// Whether the codec of this name decodes in hardware.
