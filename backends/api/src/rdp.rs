@@ -25,13 +25,22 @@ pub fn parse_size(value: &str) -> Option<(u32, u32)> {
 /// The desktop size to ask this connection's server for. `remote` means
 /// the size from last time, `last`, which a client may record per address
 /// (the phone does), or the fallback when it does not. `device` is the
-/// screen the session will be drawn on, if the caller knows it.
-pub fn desktop_size(value: &str, screen: Option<(u32, u32)>, last: Option<(u32, u32)>) -> (u32, u32) {
+/// screen the session will be drawn on less its insets, if the caller knows
+/// it, and `device-full` the same screen with the insets left in.
+pub fn desktop_size(
+    value: &str,
+    screen: Option<(u32, u32)>,
+    screen_full: Option<(u32, u32)>,
+    last: Option<(u32, u32)>,
+) -> (u32, u32) {
+    let usable = |s: Option<(u32, u32)>| {
+        s.filter(|&(w, h)| (200..=4096).contains(&w) && (200..=4096).contains(&h))
+            .unwrap_or(FALLBACK_SIZE)
+    };
     match value {
         "remote" => last.filter(|&(w, h)| w > 0 && h > 0).unwrap_or(FALLBACK_SIZE),
-        "device" => screen
-            .filter(|&(w, h)| (200..=4096).contains(&w) && (200..=4096).contains(&h))
-            .unwrap_or(FALLBACK_SIZE),
+        "device" => usable(screen),
+        "device-full" => usable(screen_full),
         _ => parse_size(value).unwrap_or(FALLBACK_SIZE),
     }
 }
@@ -49,14 +58,16 @@ mod tests {
 
     #[test]
     fn the_desktop_size_option_is_read_as_the_provider_reads_it() {
-        assert_eq!(desktop_size("1366x768", None, None), (1366, 768));
-        assert_eq!(desktop_size("remote", Some((800, 600)), None), FALLBACK_SIZE);
-        assert_eq!(desktop_size("remote", None, Some((1279, 800))), (1279, 800));
-        assert_eq!(desktop_size("1366x768", None, Some((1279, 800))), (1366, 768));
-        assert_eq!(desktop_size("device", Some((2560, 1440)), None), (2560, 1440));
-        assert_eq!(desktop_size("device", Some((100, 100)), None), FALLBACK_SIZE);
-        assert_eq!(desktop_size("device", None, None), FALLBACK_SIZE);
-        assert_eq!(desktop_size("nonsense", None, None), FALLBACK_SIZE);
+        assert_eq!(desktop_size("1366x768", None, None, None), (1366, 768));
+        assert_eq!(desktop_size("remote", Some((800, 600)), None, None), FALLBACK_SIZE);
+        assert_eq!(desktop_size("remote", None, None, Some((1279, 800))), (1279, 800));
+        assert_eq!(desktop_size("1366x768", None, None, Some((1279, 800))), (1366, 768));
+        assert_eq!(desktop_size("device", Some((2560, 1440)), None, None), (2560, 1440));
+        assert_eq!(desktop_size("device", Some((100, 100)), None, None), FALLBACK_SIZE);
+        assert_eq!(desktop_size("device", None, None, None), FALLBACK_SIZE);
+        assert_eq!(desktop_size("nonsense", None, None, None), FALLBACK_SIZE);
+        assert_eq!(desktop_size("device-full", Some((1080, 2200)), Some((1080, 2400)), None), (1080, 2400));
+        assert_eq!(desktop_size("device-full", Some((1080, 2200)), None, None), FALLBACK_SIZE);
         assert_eq!(parse_size("0x5"), None);
     }
 }

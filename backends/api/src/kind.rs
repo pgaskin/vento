@@ -57,8 +57,12 @@ pub struct Connect<'a> {
     pub mailbox: Arc<Mailbox>,
     pub dirs: &'a Dirs,
     /// The size of the screen this session will be drawn on, if known, for
-    /// the RDP backends' `DesktopSize=device`.
+    /// the RDP backends' `DesktopSize=device`: on the phone, its window less
+    /// the system bars and display cutout.
     pub screen: Option<(u32, u32)>,
+    /// The same window with nothing subtracted, for `DesktopSize=device-full`.
+    /// Where there are no insets (the desktop) it is the same as `screen`.
+    pub screen_full: Option<(u32, u32)>,
     /// The desktop size this address ended up at last time, if the client
     /// records it (the phone does, per address, for both RDP backends), for
     /// the RDP backends' `DesktopSize=remote`.
@@ -218,6 +222,7 @@ mod tests {
             mailbox: Arc::clone(&mailbox),
             dirs: &dirs,
             screen: None,
+            screen_full: None,
             last_size: None,
             identity: None,
             client_name: "",
@@ -261,6 +266,7 @@ mod tests {
                 mailbox: Mailbox::new(None),
                 dirs: &dirs,
                 screen: None,
+                screen_full: None,
                 last_size: None,
                 identity: None,
                 client_name: "",

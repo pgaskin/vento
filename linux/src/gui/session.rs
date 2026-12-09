@@ -403,6 +403,7 @@ impl Session {
             mailbox: Arc::clone(&mailbox),
             dirs,
             screen: Some(screen),
+            screen_full: Some(screen),
             last_size: None,
             identity: identity.as_deref(),
             client_name: &client_name,

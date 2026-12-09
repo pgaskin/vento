@@ -78,7 +78,7 @@ fn scale(o: &Options) -> i32 {
 fn create(c: &Connect) -> Result<std::sync::Arc<dyn Backend>, String> {
     let o = c.options;
     let (domain, user) = c.domain_and_user();
-    let (width, height) = desktop_size(o.get("DesktopSize"), c.screen, c.last_size);
+    let (width, height) = desktop_size(o.get("DesktopSize"), c.screen, c.screen_full, c.last_size);
     // The library sets up a certificate store here at connect and fails to
     // connect without a path for one. The store is never used.
     let store = c.dirs.state.join("freerdp");

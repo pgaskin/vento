@@ -1197,6 +1197,7 @@ mod tests {
                 mailbox: Mailbox::new(None),
                 dirs: &dirs,
                 screen: None,
+                screen_full: None,
                 last_size: None,
                 identity: None,
                 client_name: "",

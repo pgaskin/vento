@@ -105,6 +105,9 @@ public final class NativeBackend implements Backend {
          *                   filled in
          * @param screenWidth the window a session gets on this phone, or zero:
          *                   what an RDP {@code DesktopSize=device} asks for
+         * @param fullWidth  the same window without the bars and cutout taken
+         *                   off, or zero: what {@code DesktopSize=device-full}
+         *                   asks for
          * @param lastWidth  the size this address's desktop was left at, or zero:
          *                   what an RDP {@code DesktopSize=remote} asks for
          * @param clientName what the far end lists this phone as
@@ -112,7 +115,7 @@ public final class NativeBackend implements Backend {
          */
         long create(NativeBackend events, String tag, String address, String userName,
                     String password, String[] options, int screenWidth, int screenHeight,
-                    int lastWidth, int lastHeight, String clientName, String filesDir);
+                    int fullWidth, int fullHeight, int lastWidth, int lastHeight, String clientName, String filesDir);
 
         /**
          * The answer to {@link #onCredentialsNeeded}: what was typed, with a
@@ -337,9 +340,11 @@ public final class NativeBackend implements Backend {
             flat[i++] = e.getValue();
         }
         final int[] screen = DesktopSizes.device(context);
+        final int[] full = DesktopSizes.deviceFull(context);
         final int[] last = hooks.lastDesktopSize();
         final long h = natives.create(this, tag, address, userName, password, flat,
                 screen == null ? 0 : screen[0], screen == null ? 0 : screen[1],
+                full == null ? 0 : full[0], full == null ? 0 : full[1],
                 last == null ? 0 : last[0], last == null ? 0 : last[1],
                 // What the far end shows and logs while this session is up.
                 // The phone rather than the app: the desktop's owner wants to
